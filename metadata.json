@@ -1,0 +1,6 @@
+{
+  "name": "PyPocket Colab",
+  "description": "Mobile-first Python & Google Colab notebook runner with integrated terminal, virtual-keyboard coding shortcuts, and interactive data analysis lessons.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
