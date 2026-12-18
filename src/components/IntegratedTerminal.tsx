@@ -35,6 +35,8 @@ interface IntegratedTerminalProps {
   onAppendEntry: (entry: TerminalEntry) => void;
   onClearEntries: () => void;
   compact?: boolean;
+  viewportHeight?: number;
+  isKeyboardOpen?: boolean;
 }
 
 export const IntegratedTerminal: React.FC<IntegratedTerminalProps> = ({
@@ -42,6 +44,8 @@ export const IntegratedTerminal: React.FC<IntegratedTerminalProps> = ({
   onAppendEntry,
   onClearEntries,
   compact = false,
+  viewportHeight,
+  isKeyboardOpen = false,
 }) => {
   const [mode, setMode] = useState<'shell' | 'python'>('shell');
   const [input, setInput] = useState('');
@@ -145,10 +149,20 @@ export const IntegratedTerminal: React.FC<IntegratedTerminalProps> = ({
 
   const quickList = mode === 'shell' ? SHELL_QUICK_CMDS : PYTHON_QUICK_CMDS;
 
+  const mobileKeyboardStyle =
+    !compact && isKeyboardOpen && viewportHeight
+      ? { height: `${Math.max(210, viewportHeight - 128)}px` }
+      : undefined;
+
   return (
     <div
+      style={mobileKeyboardStyle}
       className={`flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-100 overflow-hidden ${
-        compact ? 'h-[420px]' : 'h-[calc(100vh-14.5rem)] lg:h-[calc(100vh-9rem)] min-h-[420px]'
+        compact
+          ? 'h-[420px]'
+          : isKeyboardOpen
+          ? ''
+          : 'h-[calc(100vh-14.5rem)] lg:h-[calc(100vh-9rem)] min-h-[340px]'
       }`}
     >
       {/* Terminal Top Header */}

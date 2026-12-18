@@ -5,6 +5,7 @@ import {
   Download,
   FolderOpen,
   Keyboard,
+  Maximize2,
   Moon,
   NotebookText,
   Play,
@@ -22,6 +23,7 @@ import { NotebookCellCard } from './components/NotebookCellCard';
 import { WebLoginModal } from './components/WebLoginModal';
 import { WorkspaceFilesPanel } from './components/WorkspaceFilesPanel';
 import { CURRICULUM_NOTEBOOKS, createBlankNotebook } from './data/curriculum';
+import { useVisualViewport } from './hooks/useVisualViewport';
 import { pythonRuntime } from './services/pythonRuntime';
 import type {
   ActiveTab,
@@ -103,6 +105,10 @@ export default function App() {
 
   const [showShortcutBar, setShowShortcutBar] = useState<boolean>(false);
   const [showDesktopTerminal, setShowDesktopTerminal] = useState<boolean>(true);
+  const [fullscreenCellId, setFullscreenCellId] = useState<string | null>(null);
+  const [autoFocusMobile, setAutoFocusMobile] = useState<boolean>(true);
+  const [isEditorFocused, setIsEditorFocused] = useState<boolean>(false);
+  const [accessoryBarHeight, setAccessoryBarHeight] = useState<number>(92);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus>('idle');
   const [runtimeDetail, setRuntimeDetail] = useState<string>('');
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([]);
@@ -115,6 +121,7 @@ export default function App() {
 
   const [cellHistories, setCellHistories] = useState<Record<string, CellHistory>>({});
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const vv = useVisualViewport();
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -698,6 +705,13 @@ export default function App() {
   };
 
   const activeCellHist = activeCell ? cellHistories[activeCell.id] : undefined;
+  const isAnyFullscreen = activeTab === 'notebook' && fullscreenCellId !== null;
+  const hideMobileBottomNav = isAnyFullscreen || isEditorFocused || vv.isKeyboardOpen;
+  const isDesktopLayout = !vv.isMobileWidth && window.innerWidth >= 1024;
+  const accessoryBottomPx =
+    hideMobileBottomNav || isDesktopLayout
+      ? vv.keyboardOffsetBottom
+      : 60 + vv.keyboardOffsetBottom;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -840,6 +854,20 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setAutoFocusMobile((v) => !v)}
+                title="Auto-expand cell editor full screen when typing on mobile"
+                className={`md:hidden min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  autoFocusMobile
+                    ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Focus</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setImportModalOpen(true)}
                 title="Open Google Colab .ipynb"
                 className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
@@ -906,6 +934,10 @@ export default function App() {
                   index={idx}
                   totalCells={activeNotebook.cells.length}
                   isActive={activeCell?.id === cell.id}
+                  isFullscreen={fullscreenCellId === cell.id}
+                  viewportHeight={vv.height}
+                  viewportOffsetTop={vv.offsetTop}
+                  accessoryBarHeight={showShortcutBar ? accessoryBarHeight : 0}
                   textareaRef={(el) => {
                     textareaRefs.current[cell.id] = el;
                   }}
@@ -914,6 +946,27 @@ export default function App() {
                     if (cell.cell_type === 'code') {
                       setShowShortcutBar(true);
                     }
+                  }}
+                  onFocusEditor={() => {
+                    setIsEditorFocused(true);
+                    if (cell.cell_type === 'code') {
+                      setShowShortcutBar(true);
+                    }
+                    if (vv.isMobileWidth && autoFocusMobile) {
+                      setFullscreenCellId(cell.id);
+                    }
+                  }}
+                  onBlurEditor={() => {
+                    setIsEditorFocused(false);
+                  }}
+                  onEnterFullscreen={() => {
+                    setFullscreenCellId(cell.id);
+                    if (cell.cell_type === 'code') {
+                      setShowShortcutBar(true);
+                    }
+                  }}
+                  onExitFullscreen={() => {
+                    setFullscreenCellId(null);
                   }}
                   onChangeSource={(val) => updateCellSource(cell.id, val)}
                   onRun={() => handleRunCell(cell.id)}
@@ -943,6 +996,8 @@ export default function App() {
               entries={terminalEntries}
               onAppendEntry={(entry) => setTerminalEntries((prev) => [...prev, entry])}
               onClearEntries={() => setTerminalEntries([])}
+              viewportHeight={vv.height}
+              isKeyboardOpen={vv.isKeyboardOpen}
             />
           )}
 
@@ -972,6 +1027,8 @@ export default function App() {
       {/* Virtual Keyboard Friendly Coding Shortcuts & Symbols Bar */}
       <CodingAccessoryBar
         visible={activeTab === 'notebook' && showShortcutBar && Boolean(activeCell)}
+        bottomOffsetPx={accessoryBottomPx}
+        isFullscreen={isAnyFullscreen}
         canUndo={Boolean(activeCellHist && activeCellHist.past.length > 0)}
         canRedo={Boolean(activeCellHist && activeCellHist.future.length > 0)}
         isRunning={Boolean(activeCell?.isRunning)}
@@ -985,40 +1042,47 @@ export default function App() {
         onRedo={handleRedo}
         onMoveCursor={handleMoveCursor}
         onNewLine={handleSmartNewLine}
+        onToggleFullscreen={() => {
+          if (!activeCell) return;
+          setFullscreenCellId((prev) => (prev === activeCell.id ? null : activeCell.id));
+        }}
         onDismiss={() => setShowShortcutBar(false)}
+        onHeightChange={setAccessoryBarHeight}
       />
 
-      {/* Mobile Fixed Bottom Thumb Navigation Bar */}
-      <nav
-        aria-label="Mobile workspace navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[60px] pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
-      >
-        {(
-          [
-            { id: 'notebook', label: 'Notebook', Icon: NotebookText },
-            { id: 'learn', label: 'Learn', Icon: BookOpen },
-            { id: 'terminal', label: 'Terminal', Icon: TerminalIcon },
-            { id: 'files', label: 'Files', Icon: FolderOpen },
-          ] as const
-        ).map(({ id, label, Icon }) => {
-          const isCurrent = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                isCurrent
-                  ? 'text-teal-700 dark:text-teal-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[11px] leading-none">{label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Fixed Bottom Thumb Navigation Bar (hidden while typing/keyboard open to give full code visibility) */}
+      {!hideMobileBottomNav && (
+        <nav
+          aria-label="Mobile workspace navigation"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[60px] pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center"
+        >
+          {(
+            [
+              { id: 'notebook', label: 'Notebook', Icon: NotebookText },
+              { id: 'learn', label: 'Learn', Icon: BookOpen },
+              { id: 'terminal', label: 'Terminal', Icon: TerminalIcon },
+              { id: 'files', label: 'Files', Icon: FolderOpen },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const isCurrent = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  isCurrent
+                    ? 'text-teal-700 dark:text-teal-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] leading-none">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Modals */}
       <WebLoginModal
