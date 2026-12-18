@@ -208,6 +208,7 @@ class PythonRuntimeService {
   private statusDetail = '';
   private listeners = new Set<StatusListener>();
   private installedPackages = new Set<string>(['python-stdlib']);
+  private packageListeners = new Set<(pkgs: string[]) => void>();
 
   public subscribe(listener: StatusListener): () => void {
     this.listeners.add(listener);
@@ -215,6 +216,24 @@ class PythonRuntimeService {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  public subscribePackages(listener: (pkgs: string[]) => void): () => void {
+    this.packageListeners.add(listener);
+    listener(this.getInstalledPackages());
+    return () => {
+      this.packageListeners.delete(listener);
+    };
+  }
+
+  public getInstalledPackages(): string[] {
+    return Array.from(this.installedPackages).sort();
+  }
+
+  private markPackageInstalled(pkg: string) {
+    this.installedPackages.add(pkg.toLowerCase());
+    const list = this.getInstalledPackages();
+    this.packageListeners.forEach((fn) => fn(list));
   }
 
   private setStatus(status: RuntimeStatus, detail = '') {
@@ -364,7 +383,7 @@ class PythonRuntimeService {
       if (pkgsToLoad.length > 0) {
         this.setStatus('installing', `Loading ${pkgsToLoad.join(', ')}...`);
         await pyodide.loadPackage(pkgsToLoad);
-        pkgsToLoad.forEach((p) => this.installedPackages.add(p));
+        pkgsToLoad.forEach((p) => this.markPackageInstalled(p));
       }
 
       try {
@@ -377,28 +396,37 @@ class PythonRuntimeService {
     return { cleanedCode, magicLogs, measureTime };
   }
 
-  public async installPackage(pkgName: string): Promise<string> {
+  public async installPackage(pkgName: string, sourceHint?: 'pyodide' | 'pypi'): Promise<string> {
     const pyodide = await this.ensureReady();
     const cleanPkg = pkgName.trim();
     if (!cleanPkg) return 'Specify a package name, e.g. pip install seaborn';
 
-    const builtInKnown = ['numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels', 'micropip', 'sympy', 'networkx'];
+    const lowerPkg = cleanPkg.toLowerCase();
+    const builtInKnown = [
+      'numpy', 'pandas', 'matplotlib', 'scipy', 'scikit-learn', 'statsmodels',
+      'micropip', 'sympy', 'networkx', 'pillow', 'openpyxl', 'beautifulsoup4',
+      'lxml', 'sqlalchemy', 'pydantic', 'pytest', 'rich', 'xlrd', 'pyarrow',
+    ];
     this.setStatus('installing', `Installing ${cleanPkg}...`);
     try {
-      if (builtInKnown.includes(cleanPkg.toLowerCase())) {
-        await pyodide.loadPackage(cleanPkg.toLowerCase());
-        this.installedPackages.add(cleanPkg.toLowerCase());
-        this.setStatus('ready', 'Python 3 ready');
-        return `Installed ${cleanPkg} (Pyodide optimized build).`;
+      if (sourceHint === 'pyodide' || builtInKnown.includes(lowerPkg)) {
+        try {
+          await pyodide.loadPackage(lowerPkg);
+          this.markPackageInstalled(lowerPkg);
+          this.setStatus('ready', 'Python 3 ready');
+          return `Installed ${cleanPkg} (Pyodide WebAssembly build).`;
+        } catch (pyodideErr) {
+          if (sourceHint === 'pyodide') throw pyodideErr;
+        }
       }
       if (!this.installedPackages.has('micropip')) {
         await pyodide.loadPackage('micropip');
-        this.installedPackages.add('micropip');
+        this.markPackageInstalled('micropip');
       }
       await pyodide.runPythonAsync(
         `import micropip\nawait micropip.install(${JSON.stringify(cleanPkg)})`
       );
-      this.installedPackages.add(cleanPkg);
+      this.markPackageInstalled(lowerPkg);
       this.setStatus('ready', 'Python 3 ready');
       return `Successfully installed ${cleanPkg} via micropip.`;
     } catch (err) {
@@ -742,6 +770,68 @@ class PythonRuntimeService {
     this.setStatus('loading', 'Restarting Python kernel...');
     await this.pyodide.runPythonAsync('_pypocket_user_ns = {"__name__": "__main__"}');
     this.setStatus('ready', 'Python 3 kernel restarted');
+  }
+
+  public async getWorkspaceContextForDiagnosis(): Promise<{
+    variables: string[];
+    dataframeColumns: Record<string, string[]>;
+    files: string[];
+  }> {
+    if (!this.pyodide) {
+      return { variables: [], dataframeColumns: {}, files: [] };
+    }
+    try {
+      const jsonStr = (await this.pyodide.runPythonAsync(`
+import json as _diag_json, os as _diag_os
+_diag_vars = [k for k in _pypocket_user_ns.keys() if not k.startswith('_')]
+_diag_cols = {}
+for _k in _diag_vars:
+    _v = _pypocket_user_ns.get(_k)
+    if getattr(type(_v), '__module__', '').startswith('pandas') and type(_v).__name__ == 'DataFrame':
+        try:
+            _diag_cols[_k] = [str(c) for c in _v.columns.tolist()[:40]]
+        except Exception:
+            pass
+_diag_files = []
+for _root, _dirs, _fnames in _diag_os.walk('/home/pyodide'):
+    for _fn in _fnames:
+        _full = _diag_os.path.join(_root, _fn)
+        _diag_files.append(_full.replace('/home/pyodide/', ''))
+_diag_json.dumps({'variables': _diag_vars[:60], 'dataframeColumns': _diag_cols, 'files': _diag_files[:40]})
+`)) as string;
+      return JSON.parse(jsonStr);
+    } catch {
+      return { variables: [], dataframeColumns: {}, files: [] };
+    }
+  }
+
+  public async checkCellSyntax(rawCode: string): Promise<{
+    ok: boolean;
+    ename?: string;
+    evalue?: string;
+    lineNumber?: number;
+  }> {
+    const pyodide = await this.ensureReady();
+    const cleaned = rawCode
+      .split('\n')
+      .map((l) => (l.trim().startsWith('!') || l.trim().startsWith('%') ? '' : l))
+      .join('\n');
+    if (!cleaned.trim()) return { ok: true };
+    try {
+      pyodide.globals.set('_pypocket_check_src', cleaned);
+      const resJson = (await pyodide.runPythonAsync(`
+import ast as _chk_ast, json as _chk_json
+try:
+    _chk_ast.parse(_pypocket_check_src, mode='exec')
+    _chk_out = {'ok': True}
+except SyntaxError as _e:
+    _chk_out = {'ok': False, 'ename': type(_e).__name__, 'evalue': str(_e.msg or _e), 'lineNumber': _e.lineno}
+_chk_json.dumps(_chk_out)
+`)) as string;
+      return JSON.parse(resJson);
+    } catch {
+      return { ok: true };
+    }
   }
 }
 

@@ -7,6 +7,7 @@ import {
   Copy,
   Eye,
   FileText,
+  Lightbulb,
   Loader2,
   Maximize2,
   Play,
@@ -34,6 +35,8 @@ interface NotebookCellCardProps {
   onExitFullscreen?: () => void;
   onChangeSource: (nextSource: string) => void;
   onRun: () => void;
+  onCheckCode?: () => void;
+  onInstallPackage?: (pkgName: string) => Promise<void>;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onToggleType: () => void;
@@ -59,6 +62,8 @@ export const NotebookCellCard: React.FC<NotebookCellCardProps> = ({
   onExitFullscreen,
   onChangeSource,
   onRun,
+  onCheckCode,
+  onInstallPackage,
   onMoveUp,
   onMoveDown,
   onToggleType,
@@ -205,6 +210,22 @@ export const NotebookCellCard: React.FC<NotebookCellCardProps> = ({
           {/* Cell Action Buttons */}
           {isFullscreen ? (
             <div className="flex items-center gap-1.5 shrink-0">
+              {cell.cell_type === 'code' && onCheckCode && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCheckCode();
+                    setShowFullscreenOutput(true);
+                  }}
+                  title="Check code for mistakes"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1"
+                >
+                  <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Check</span>
+                </button>
+              )}
               {cell.cell_type === 'code' && (
                 <button
                   type="button"
@@ -240,6 +261,21 @@ export const NotebookCellCard: React.FC<NotebookCellCardProps> = ({
                   className="min-h-[40px] px-2.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                 >
                   {isEditingMarkdown ? 'Done' : 'Edit'}
+                </button>
+              )}
+              {cell.cell_type === 'code' && onCheckCode && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onActivate();
+                    onCheckCode();
+                  }}
+                  title="Check code for mistakes"
+                  className="min-h-[40px] px-2 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-1 text-xs font-medium"
+                >
+                  <Lightbulb className="w-4 h-4" />
+                  <span className="hidden sm:inline">Check</span>
                 </button>
               )}
               {(cell.cell_type === 'code' || isEditingMarkdown) && onEnterFullscreen && (
@@ -346,7 +382,12 @@ export const NotebookCellCard: React.FC<NotebookCellCardProps> = ({
             {isFullscreen && showFullscreenOutput ? (
               <div className="flex-1 overflow-y-auto">
                 {cell.outputs.length > 0 ? (
-                  <CellOutputView outputs={cell.outputs} />
+                  <CellOutputView
+                    outputs={cell.outputs}
+                    cellCode={cell.source}
+                    onApplyFix={(nextCode) => onChangeSource(nextCode)}
+                    onInstallPackage={onInstallPackage}
+                  />
                 ) : (
                   <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
                     {cell.isRunning
@@ -397,7 +438,14 @@ export const NotebookCellCard: React.FC<NotebookCellCardProps> = ({
         )}
 
         {/* Inline Code Cell Outputs (shown below cell when not in fullscreen) */}
-        {!isFullscreen && cell.cell_type === 'code' && <CellOutputView outputs={cell.outputs} />}
+        {!isFullscreen && cell.cell_type === 'code' && (
+          <CellOutputView
+            outputs={cell.outputs}
+            cellCode={cell.source}
+            onApplyFix={(nextCode) => onChangeSource(nextCode)}
+            onInstallPackage={onInstallPackage}
+          />
+        )}
       </div>
 
       {/* Inline Insert Cell Controls */}

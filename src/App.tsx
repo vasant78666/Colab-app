@@ -8,6 +8,7 @@ import {
   Maximize2,
   Moon,
   NotebookText,
+  Package,
   Play,
   RotateCcw,
   Sun,
@@ -20,6 +21,7 @@ import { CurriculumPanel } from './components/CurriculumPanel';
 import { ImportColabModal } from './components/ImportColabModal';
 import { IntegratedTerminal } from './components/IntegratedTerminal';
 import { NotebookCellCard } from './components/NotebookCellCard';
+import { PackageManagerModal } from './components/PackageManagerModal';
 import { WebLoginModal } from './components/WebLoginModal';
 import { WorkspaceFilesPanel } from './components/WorkspaceFilesPanel';
 import { CURRICULUM_NOTEBOOKS, createBlankNotebook } from './data/curriculum';
@@ -117,6 +119,7 @@ export default function App() {
 
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [packagesModalOpen, setPackagesModalOpen] = useState<boolean>(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [cellHistories, setCellHistories] = useState<Record<string, CellHistory>>({});
@@ -641,6 +644,92 @@ export default function App() {
     }));
   };
 
+  const handleInstallPackageFromError = async (pkgName: string) => {
+    try {
+      const msg = await pythonRuntime.installPackage(pkgName);
+      setNotice(msg);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : `Failed to install ${pkgName}.`);
+      throw err;
+    }
+  };
+
+  const handleInsertPackageImport = (importStatement: string) => {
+    if (!activeNotebook) return;
+    if (activeCell && activeCell.cell_type === 'code') {
+      const prefix = activeCell.source.trim() ? `${importStatement}\n${activeCell.source}` : importStatement;
+      updateCellSource(activeCell.id, prefix);
+      setActiveTab('notebook');
+      setNotice(`Added "${importStatement}" to Cell.`);
+      return;
+    }
+    const newCell: NotebookCell = {
+      id: crypto.randomUUID(),
+      cell_type: 'code',
+      source: importStatement,
+      execution_count: null,
+      outputs: [],
+    };
+    updateNotebook(activeNotebook.id, (nb) => ({
+      ...nb,
+      updatedAt: Date.now(),
+      cells: [...nb.cells, newCell],
+    }));
+    setActiveCellId(newCell.id);
+    setActiveTab('notebook');
+    setNotice(`Inserted "${importStatement}" in a new cell.`);
+  };
+
+  const handleCheckCellMistakes = async (cellId: string) => {
+    if (!activeNotebook) return;
+    const cell = activeNotebook.cells.find((c) => c.id === cellId);
+    if (!cell || cell.cell_type !== 'code') return;
+
+    const syntaxResult = await pythonRuntime.checkCellSyntax(cell.source);
+    if (!syntaxResult.ok && syntaxResult.ename) {
+      const lineStr = syntaxResult.lineNumber ? `File "<cell>", line ${syntaxResult.lineNumber}\n` : '';
+      updateNotebook(activeNotebook.id, (nb) => ({
+        ...nb,
+        cells: nb.cells.map((c) =>
+          c.id === cellId
+            ? {
+                ...c,
+                outputs: [
+                  {
+                    id: crypto.randomUUID(),
+                    output_type: 'error',
+                    ename: syntaxResult.ename || 'SyntaxError',
+                    evalue: syntaxResult.evalue || 'Invalid syntax',
+                    traceback: `${lineStr}${syntaxResult.ename}: ${syntaxResult.evalue}`,
+                  },
+                ],
+              }
+            : c
+        ),
+      }));
+      return;
+    }
+
+    updateNotebook(activeNotebook.id, (nb) => ({
+      ...nb,
+      cells: nb.cells.map((c) =>
+        c.id === cellId
+          ? {
+              ...c,
+              outputs: [
+                {
+                  id: crypto.randomUUID(),
+                  output_type: 'stream',
+                  name: 'stdout',
+                  text: 'Syntax check passed! No syntax or indentation errors detected. Tap Run to execute this cell.',
+                },
+              ],
+            }
+          : c
+      ),
+    }));
+  };
+
   const handleSignIn = (profile: UserProfile) => {
     setUser(profile);
     try {
@@ -868,6 +957,16 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setPackagesModalOpen(true)}
+                title="Browse and quick-install Python libraries"
+                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Package className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                <span>Packages</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setImportModalOpen(true)}
                 title="Open Google Colab .ipynb"
                 className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
@@ -970,6 +1069,8 @@ export default function App() {
                   }}
                   onChangeSource={(val) => updateCellSource(cell.id, val)}
                   onRun={() => handleRunCell(cell.id)}
+                  onCheckCode={() => handleCheckCellMistakes(cell.id)}
+                  onInstallPackage={handleInstallPackageFromError}
                   onMoveUp={() => handleMoveCell(cell.id, 'up')}
                   onMoveDown={() => handleMoveCell(cell.id, 'down')}
                   onToggleType={() => handleToggleCellType(cell.id)}
@@ -1099,6 +1200,12 @@ export default function App() {
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
         onImported={handleImportNotebookDoc}
+      />
+
+      <PackageManagerModal
+        open={packagesModalOpen}
+        onClose={() => setPackagesModalOpen(false)}
+        onInsertImport={handleInsertPackageImport}
       />
     </div>
   );
